@@ -1,0 +1,76 @@
+services:
+  collector:
+    image: ${BACKEND_IMAGE:-portpulse/backend:dev-latest}
+    build:
+      context: ./collector
+    command: ["python", "listener.py"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      LISTENER_PORTS: ${LISTENER_PORTS:-9001,9002,1433,1443,3306,3389,6379,8080,8443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "9001:9001"
+      - "9002:9002"
+      - "1433:1433"
+      - "1443:1443"
+      - "3306:3306"
+      - "3389:3389"
+      - "6379:6379"
+      - "8080:8080"
+      - "8443:8443"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
+  api:
+    image: ${BACKEND_IMAGE:-portpulse/backend:dev-latest}
+    build:
+      context: ./collector
+    command:
+      - gunicorn
+      - --bind=0.0.0.0:5000
+      - --workers=2
+      - --threads=4
+      - --timeout=30
+      - app:app
+    restart: unless-stopped
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "5000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=2)"
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-portpulse/frontend:dev-latest}
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-8090}:80"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge

@@ -1,0 +1,154 @@
+pipeline {
+  agent any
+
+  options {
+    disableConcurrentBuilds()
+    timestamps()
+  }
+
+  parameters {
+    choice(
+      name: 'ENVIRONMENT',
+      choices: ['dev', 'uat', 'prod'],
+      description: 'Melyik környezetbe deployoljunk?'
+    )
+    choice(
+      name: 'COMPONENT',
+      choices: ['frontend', 'backend', 'both'],
+      description: 'Melyik PortPulse komponenst buildeljük és deployoljuk?'
+    )
+  }
+
+  environment {
+    REMOTE_USER = 'debian'
+    REMOTE_COMPOSE_PATH = '/home/debian/portpulse'
+    BACKEND_IMAGE = "portpulse/backend:${params.ENVIRONMENT}-latest"
+    FRONTEND_IMAGE = "portpulse/frontend:${params.ENVIRONMENT}-latest"
+    BACKEND_ARCHIVE = ".deploy/portpulse-backend-${params.ENVIRONMENT}.tar.gz"
+    FRONTEND_ARCHIVE = ".deploy/portpulse-frontend-${params.ENVIRONMENT}.tar.gz"
+  }
+
+  stages {
+    stage('Prepare') {
+      steps {
+        sh 'mkdir -p .deploy'
+      }
+    }
+
+    stage('Build backend') {
+      when {
+        expression { params.COMPONENT == 'backend' || params.COMPONENT == 'both' }
+      }
+      steps {
+        dir('collector') {
+          sh '''
+            set -eu
+            docker build \
+              --label project=portpulse \
+              --label component=backend \
+              --label environment="$ENVIRONMENT" \
+              --tag "$BACKEND_IMAGE" \
+              .
+          '''
+        }
+        sh 'docker save "$BACKEND_IMAGE" | gzip > "$BACKEND_ARCHIVE"'
+      }
+    }
+
+    stage('Build frontend') {
+      when {
+        expression { params.COMPONENT == 'frontend' || params.COMPONENT == 'both' }
+      }
+      steps {
+        dir('frontend') {
+          sh '''
+            set -eu
+            docker build \
+              --label project=portpulse \
+              --label component=frontend \
+              --label environment="$ENVIRONMENT" \
+              --tag "$FRONTEND_IMAGE" \
+              .
+          '''
+        }
+        sh 'docker save "$FRONTEND_IMAGE" | gzip > "$FRONTEND_ARCHIVE"'
+      }
+    }
+
+    stage('Deploy selected services') {
+      steps {
+        script {
+          def services = params.COMPONENT == 'frontend' \
+            ? 'frontend' \
+            : (params.COMPONENT == 'backend' ? 'collector api' : 'collector api frontend')
+
+          withCredentials([
+            sshUserPrivateKey(
+              credentialsId: "portpulse-${params.ENVIRONMENT}-ssh-key",
+              keyFileVariable: 'SSH_KEY_FILE'
+            ),
+            string(
+              credentialsId: "portpulse-${params.ENVIRONMENT}-host",
+              variable: 'VPS_HOST'
+            )
+          ]) {
+            sh """
+              set -eu
+
+              ssh-keyscan -H \"\$VPS_HOST\" > .deploy/known_hosts
+              SSH_OPTIONS=\"-i \$SSH_KEY_FILE -o UserKnownHostsFile=.deploy/known_hosts -o StrictHostKeyChecking=yes\"
+
+              ssh \$SSH_OPTIONS \"$REMOTE_USER@\$VPS_HOST\" \
+                \"mkdir -p '$REMOTE_COMPOSE_PATH'\"
+
+              scp \$SSH_OPTIONS docker-compose.yml \
+                \"$REMOTE_USER@\$VPS_HOST:$REMOTE_COMPOSE_PATH/docker-compose.yml\"
+
+              if [ '$COMPONENT' = 'backend' ] || [ '$COMPONENT' = 'both' ]; then
+                scp \$SSH_OPTIONS \"$BACKEND_ARCHIVE\" \
+                  \"$REMOTE_USER@\$VPS_HOST:$REMOTE_COMPOSE_PATH/backend.tar.gz\"
+                ssh \$SSH_OPTIONS \"$REMOTE_USER@\$VPS_HOST\" \
+                  \"gzip -dc '$REMOTE_COMPOSE_PATH/backend.tar.gz' | docker load && rm -f '$REMOTE_COMPOSE_PATH/backend.tar.gz'\"
+              fi
+
+              if [ '$COMPONENT' = 'frontend' ] || [ '$COMPONENT' = 'both' ]; then
+                scp \$SSH_OPTIONS \"$FRONTEND_ARCHIVE\" \
+                  \"$REMOTE_USER@\$VPS_HOST:$REMOTE_COMPOSE_PATH/frontend.tar.gz\"
+                ssh \$SSH_OPTIONS \"$REMOTE_USER@\$VPS_HOST\" \
+                  \"gzip -dc '$REMOTE_COMPOSE_PATH/frontend.tar.gz' | docker load && rm -f '$REMOTE_COMPOSE_PATH/frontend.tar.gz'\"
+              fi
+
+              ssh \$SSH_OPTIONS \"$REMOTE_USER@\$VPS_HOST\" \
+                \"cd '$REMOTE_COMPOSE_PATH' && \
+                BACKEND_IMAGE='$BACKEND_IMAGE' FRONTEND_IMAGE='$FRONTEND_IMAGE' \
+                sh -c 'if docker compose version >/dev/null 2>&1; then \
+                  docker compose -p portpulse -f docker-compose.yml up -d --no-deps --force-recreate $services; \
+                else \
+                  docker-compose -p portpulse -f docker-compose.yml up -d --no-deps --force-recreate $services; \
+                fi'\"
+
+              ssh \$SSH_OPTIONS \"$REMOTE_USER@\$VPS_HOST\" \
+                \"docker image prune -f --filter label=project=portpulse >/dev/null\"
+            """
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      sh '''
+        rm -f .deploy/*.tar.gz .deploy/known_hosts
+        rmdir .deploy 2>/dev/null || true
+        docker image prune -f --filter label=project=portpulse >/dev/null || true
+      '''
+    }
+    success {
+      echo "PortPulse deploy kész: ${params.COMPONENT} @ ${params.ENVIRONMENT}"
+    }
+    failure {
+      echo 'A PortPulse deploy sikertelen. A korábbi konténerekhez a pipeline nem nyúlt.'
+    }
+  }
+}
