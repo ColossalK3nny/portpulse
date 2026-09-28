@@ -1,9 +1,15 @@
 import logging
+from ipaddress import ip_address
 
 from flask import Flask, jsonify, request
 from psycopg import Error as DatabaseError
 
-from db import database_is_ready, get_dashboard_stats, get_recent_events
+from db import (
+    database_is_ready,
+    get_dashboard_stats,
+    get_events_page,
+    get_source_details,
+)
 
 
 LOGGER = logging.getLogger("portpulse.api")
@@ -35,19 +41,31 @@ def health():
 @app.get("/api/events")
 def events():
     try:
-        limit = int(request.args.get("limit", "50"))
+        page = int(request.args.get("page", "1"))
+        page_size = int(request.args.get("page_size", "20"))
     except ValueError:
-        return jsonify({"error": "limit must be an integer"}), 400
+        return jsonify({"error": "page and page_size must be integers"}), 400
 
-    limit = max(1, min(limit, 200))
+    page = max(1, page)
+    page_size = max(1, min(page_size, 100))
+    query = request.args.get("q", "").strip()[:100]
 
     try:
-        rows = get_recent_events(limit)
+        rows, total = get_events_page(page, page_size, query)
     except (DatabaseError, RuntimeError, ValueError):
         LOGGER.exception("event query failed")
         return jsonify({"error": "database temporarily unavailable"}), 503
 
-    return jsonify({"events": serialize_dates(rows)})
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    return jsonify({
+        "events": serialize_dates(rows),
+        "pagination": {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "total_pages": total_pages,
+        },
+    })
 
 
 @app.get("/api/stats")
@@ -58,6 +76,26 @@ def stats():
         LOGGER.exception("stats query failed")
         return jsonify({"error": "database temporarily unavailable"}), 503
 
+    return jsonify(serialize_dates(result))
+
+
+@app.get("/api/sources/<source_ip>")
+def source_details(source_ip):
+    try:
+        normalized_ip = str(ip_address(source_ip))
+        page = max(1, int(request.args.get("page", "1")))
+        page_size = max(1, min(int(request.args.get("page_size", "20")), 100))
+    except ValueError:
+        return jsonify({"error": "invalid IP address or pagination"}), 400
+
+    try:
+        result = get_source_details(normalized_ip, page, page_size)
+    except (DatabaseError, RuntimeError, ValueError):
+        LOGGER.exception("source detail query failed")
+        return jsonify({"error": "database temporarily unavailable"}), 503
+
+    if result is None:
+        return jsonify({"error": "source not found"}), 404
     return jsonify(serialize_dates(result))
 
 

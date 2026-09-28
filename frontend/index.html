@@ -66,11 +66,45 @@
           </article>
         </section>
 
+        <section class="insights" aria-label="Forgalmi elemzések">
+          <article class="insight-card timeline-card">
+            <div class="insight-head">
+              <div>
+                <p class="eyebrow">Elmúlt 24 óra</p>
+                <h2>Támadások idővonala</h2>
+              </div>
+              <div class="sensor-legend" id="sensorLegend"></div>
+            </div>
+            <div class="timeline-chart" id="timelineChart" aria-label="Óránkénti események"></div>
+          </article>
+
+          <article class="insight-card">
+            <p class="eyebrow">Célpontok</p>
+            <h2>Legtöbbet próbált portok</h2>
+            <div class="ranking" id="topPorts"></div>
+          </article>
+
+          <article class="insight-card">
+            <p class="eyebrow">Források</p>
+            <h2>Legaktívabb IP-k</h2>
+            <div class="ranking" id="topSources"></div>
+          </article>
+
+          <article class="insight-card">
+            <p class="eyebrow">Mintázatok</p>
+            <h2>Eseménytípusok</h2>
+            <div class="ranking" id="eventTypes"></div>
+          </article>
+        </section>
+
         <section class="panel" aria-labelledby="eventsTitle">
           <div class="panel-head">
             <div>
               <p class="eyebrow">Eseménynapló</p>
-              <h2 id="eventsTitle">Legutóbbi kapcsolatok</h2>
+              <div class="title-row">
+                <h2 id="eventsTitle">Legutóbbi kapcsolatok</h2>
+                <span class="live-pill"><i></i> Élő · 10 mp</span>
+              </div>
             </div>
 
             <div class="actions">
@@ -94,14 +128,16 @@
                   <th>Időpont</th>
                   <th>Forrás</th>
                   <th>Célport</th>
+                  <th>Érzékelő</th>
                   <th>Szolgáltatás</th>
                   <th>Esemény</th>
+                  <th>Kockázat</th>
                   <th>Cél</th>
                 </tr>
               </thead>
               <tbody id="eventsBody">
                 <tr class="loading-row">
-                  <td colspan="6">Az események betöltése…</td>
+                  <td colspan="8">Az események betöltése…</td>
                 </tr>
               </tbody>
             </table>
@@ -109,11 +145,29 @@
 
           <div class="panel-foot">
             <span id="resultCount">0 esemény</span>
+            <nav class="pagination" aria-label="Eseménynapló lapozása">
+              <button class="page-button" id="previousPage" type="button" aria-label="Előző oldal">←</button>
+              <span id="pageLabel">1 / 1. oldal</span>
+              <button class="page-button" id="nextPage" type="button" aria-label="Következő oldal">→</button>
+            </nav>
             <span id="lastUpdated">Még nem frissült</span>
           </div>
         </section>
       </main>
     </div>
+
+    <dialog class="source-dialog" id="sourceDialog" aria-labelledby="sourceDialogTitle">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">IP-adatlap</p>
+          <h2 id="sourceDialogTitle">Forrás részletei</h2>
+        </div>
+        <button class="icon-button" id="closeSourceDialog" type="button" aria-label="Bezárás">×</button>
+      </div>
+      <div class="dialog-content" id="sourceDialogContent">
+        <p class="dialog-loading">Adatok betöltése…</p>
+      </div>
+    </dialog>
 
     <script src="/app.js" defer></script>
   </body>

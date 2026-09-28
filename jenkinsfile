@@ -80,7 +80,7 @@ pipeline {
         script {
           def services = params.COMPONENT == 'frontend' \
             ? 'frontend' \
-            : (params.COMPONENT == 'backend' ? 'collector api' : 'collector api frontend')
+            : (params.COMPONENT == 'backend' ? 'collector api firewall' : 'collector api firewall frontend')
 
           withCredentials([
             sshUserPrivateKey(

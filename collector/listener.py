@@ -5,7 +5,7 @@ import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from db import insert_event
+from detector import classify_event, service_for_port
 
 
 DEFAULT_PORTS = "9001,9002,1433,1443,3306,3389,6379,8080,8443"
@@ -124,6 +124,9 @@ def parse_payload(raw_data):
 
 def handle_client(client_socket, client_address, port):
     """Read one bounded payload and persist the observed event."""
+    # Import here so the pure parser tests do not require a running DB driver.
+    from db import insert_event
+
     source_ip, source_port = client_address
 
     with client_socket:
@@ -146,6 +149,14 @@ def handle_client(client_socket, client_address, port):
         # PostgreSQL TEXT cannot store NUL bytes, so keep them visible as text.
         raw_data = data.decode("utf-8", errors="replace").replace("\x00", "\\x00")
         service, event_type, action, target = parse_payload(raw_data)
+        service = service or service_for_port(port)
+        risk_score, bot_category, score_reasons = classify_event(
+            source_kind="listener",
+            destination_port=port,
+            event_type=event_type,
+            target=target,
+            raw_data=raw_data,
+        )
 
         LOGGER.info(
             "[%s] %s:%s service=%s event=%s action=%s target=%s",
@@ -169,6 +180,9 @@ def handle_client(client_socket, client_address, port):
                 action=action,
                 target=target,
                 raw_data=raw_data or None,
+                risk_score=risk_score,
+                bot_category=bot_category,
+                score_reasons=score_reasons,
             )
         except Exception:
             LOGGER.exception(

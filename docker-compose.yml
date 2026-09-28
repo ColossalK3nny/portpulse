@@ -59,6 +59,28 @@ services:
     networks:
       - internal
 
+  firewall:
+    image: ${BACKEND_IMAGE:-portpulse/backend:dev-latest}
+    build:
+      context: ./collector
+    command: ["python", "ufw_ingester.py"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      UFW_LOG_PATH: /host/var/log/ufw.log
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /var/log:/host/var/log:ro
+      - /etc/localtime:/etc/localtime:ro
+    group_add:
+      - "${UFW_LOG_GID:-4}"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
   frontend:
     image: ${FRONTEND_IMAGE:-portpulse/frontend:dev-latest}
     build:
