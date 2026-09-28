@@ -84,7 +84,7 @@ pipeline {
 
           withCredentials([
             sshUserPrivateKey(
-              credentialsId: "portpulse-${params.ENVIRONMENT}-ssh-key",
+              credentialsId: 'vps-ssh-key',
               keyFileVariable: 'SSH_KEY_FILE'
             ),
             string(
