@@ -1,145 +1,147 @@
 # PortPulse
 
-A PortPulse több TCP portot figyel, az első beérkező adatból megpróbálja felismerni
-az eseményt, majd PostgreSQL-be menti. A külön frontend image egy egyszerű élő
-dashboardot szolgál ki; az API és a collector ugyanabból a backend image-ből fut.
+A PortPulse hálózati megfigyelő alkalmazás, amely egy kiszolgáló kijelölt TCP-portjaira érkező kapcsolódási kísérleteket gyűjt. A collector az első beérkező adatból megpróbálja azonosítani a protokollt és a kérés típusát. Ha az UFW naplózása aktív, a rendszer a tűzfal által blokkolt próbálkozásokat is feldolgozza. Az eseményeket PostgreSQL-adatbázisban tárolja.
+
+A webes dashboard idővonalon és toplistákon mutatja a forgalmat. Az események forrás-IP, célport és kérési cél alapján kereshetők. A rendszer indoklással ellátott heurisztikus pontszámmal jelzi a portszkennelésre vagy más automatizált tevékenységre utaló mintákat.
 
 ## Felépítés
 
 ```text
-Internet -> nyitott csaliportok -> collector ----> PostgreSQL
-Internet -> UFW által blokkolt portok -> firewall -> API -> frontend
+TCP-kapcsolódási kísérletek → collector ─┐
+                                        ├→ PostgreSQL → HTTP API → dashboard
+UFW által naplózott blokkolások → firewall ┘
 ```
 
-- `collector/listener.py`: a többportos TCP collector
-- `collector/ufw_ingester.py`: a blokkolt UFW események kötegelt beolvasója
-- `collector/detector.py`: egyszerű, magyarázható bot- és kockázati pontozás
-- `collector/app.py`: csak olvasó HTTP API a dashboardhoz
-- `frontend/`: statikus dashboard és Nginx reverse proxy
-- `postgres/schema.sql`: új adatbázishoz használható séma
-- `docker-compose.yml`: kizárólag a PortPulse szolgáltatásai
-- `Jenkinsfile`: külön backend/frontend build és célzott deploy
+| Komponens | Feladat |
+| --- | --- |
+| `collector/listener.py` | Fogadja a TCP-kapcsolatokat a kijelölt portokon és rögzíti az észlelt eseményeket. |
+| `collector/ufw_ingester.py` | Kötegelve beolvassa az UFW naplózott blokkolásait. |
+| `collector/detector.py` | Címkézi és pontozza az automatizált tevékenységre utaló eseményeket és viselkedési mintákat. |
+| `collector/app.py` | Olvasási HTTP API-t biztosít a dashboard számára. |
+| `frontend/` | A statikus dashboardot és a hozzá tartozó Nginx-konfigurációt tartalmazza. |
+| `postgres/schema.sql` | Az események és a naplóolvasási pozíció tárolásához szükséges adatbázisséma. |
+| `docker-compose.yml` | A PortPulse alkalmazásszolgáltatásainak konfigurációja. |
+| `jenkinsfile` | A Docker-image-ek buildelését és a kiválasztott komponensek telepítését vezérli. |
 
-## Helyi indítás Dockerrel
+A `collector`, az `api` és a `firewall` ugyanabból a backend image-ből indul, külön parancsokkal. A TCP-figyelés, a tűzfalnapló feldolgozása és a HTTP API külön konténerben fut. A frontend saját image-et használ.
 
-1. Másold le a környezeti változók mintáját:
+## Helyi indítás
+
+A futtatáshoz Docker, Docker Compose és az alkalmazáskonténerekből elérhető PostgreSQL-adatbázis szükséges.
+
+1. A projekt gyökérkönyvtárában hozd létre a helyi konfigurációt.
 
    ```bash
    cp .env.example .env
    ```
 
-2. Töltsd ki az adatbázis adatait a `.env` fájlban. Ha a PostgreSQL a Docker
-   hoston fut, a `POSTGRES_HOST=host.docker.internal` maradhat.
+2. A `.env` fájlban add meg a PostgreSQL címét, portját, az adatbázis nevét és a csatlakozási adatokat. Ha az adatbázis a Docker gazdagépén fut, a `POSTGRES_HOST=host.docker.internal` beállítás a gazdagépre mutat. Az adatbázisnak erről az útvonalról is fogadnia kell a kapcsolatokat.
 
-3. Indítsd el a projektet:
+3. Építsd fel az image-eket és indítsd el a szolgáltatásokat.
 
    ```bash
    docker compose -p portpulse up -d --build
    ```
 
-A dashboard alapértelmezetten a `http://localhost:8090` címen érhető el.
-
-Az API 20-as oldalakat ad a frontendnek. A keresés szerveroldali, ezért a teljes
-adatbázisban keres, nem csak az éppen megjelenített sorok között.
-
-## UFW események megfigyelése
-
-A zárt portokra érkező próbálkozásokhoz nem kell minden portot kinyitni. Kapcsold
-be az UFW naplózását a VPS-en:
-
-```bash
-sudo ufw logging on
-sudo tail -f /var/log/ufw.log
-```
-
-A `firewall` konténer a host `/var/log` könyvtárát csak olvashatóan kapja meg.
-Az `ufw.log` pozícióját az adatbázisban tárolja, így újraindítás után nem importálja
-újra ugyanazokat a sorokat. Első induláskor legfeljebb az utolsó 1 MiB-ot olvassa
-be; ez az `UFW_INITIAL_TAIL_BYTES` értékkel állítható.
-
-Az Ubuntu/Debian `adm` csoportjának GID-je rendszerint 4, de telepítés előtt
-ellenőrizd:
-
-```bash
-getent group adm
-```
-
-Ha más számot kapsz, írd a VPS-en lévő `.env` fájlba:
-
-```dotenv
-UFW_LOG_GID=AZ_ITT_KAPOTT_SZAM
-```
-
-A bot-pontszám heurisztika, nem bizonyíték. A `detector.py` minden pont mellé
-emberileg olvasható indokot is ment; a dashboardon a pontszám fölé állva ez
-megjelenik. Tipikus szolgáltatásport, TCP SYN, protokoll-banner és ismert webes
-keresési útvonal emeli a pontszámot.
-
-A pontozás két részből áll:
-
-- az eseménypontozás az adott kapcsolatot vizsgálja (`/.env`, webes crawler,
-  Redis/MongoDB parancs, protokoll-banner);
-- a viselkedéspontozás az adott IP elmúlt 5 percét vizsgálja. Sok különböző
-  célport esetén `port_scanner`, sok SSH-eseménynél `brute_force` címkét ad.
-
-A kettőt az API válaszadáskor összefésüli, ezért a pontszám képes követni az IP
-aktuális aktivitását anélkül, hogy a régi adatbázis-rekordokat átírná.
+A dashboard alapértelmezett címe `http://localhost:8090`. A gazdagépen használt port a `.env` fájl `FRONTEND_PORT` változójával állítható.
 
 ## Dashboard és API
 
-A dashboard tartalmaz 24 órás idővonalat, port/IP/eseménytípus toplistát,
-10 másodpercenként frissülő eseményfolyamot és külön UFW/listener jelölést.
-Egy forrás IP-re kattintva megnyílik a lapozható IP-adatlap a teljes eltárolt
-aktivitási előzménnyel.
+A dashboard 24 órás idővonalat, célport, forrás-IP és eseménytípus szerinti toplistákat, valamint tíz másodpercenként frissülő eseménylistát jelenít meg. A lista külön jelöli a collector által észlelt kapcsolatokat és az UFW által blokkolt próbálkozásokat.
 
-- `GET /api/events?page=1&page_size=20&q=`: lapozott eseményfolyam
-- `GET /api/stats`: összesítések, idővonal és toplisták
-- `GET /api/sources/<ip>?page=1&page_size=20`: IP-adatlap és előzmények
+Az alapértelmezett oldalméret 20 esemény. A keresés szerveroldalon, a tárolt eseményeken fut. Egy forrás-IP kiválasztásával megnyitható az adott cím lapozható aktivitási előzménye.
 
-## Miért két backend szolgáltatás?
+| Végpont | Funkció |
+| --- | --- |
+| `GET /api/health` | Az API és az adatbázis-kapcsolat állapotának ellenőrzése. |
+| `GET /api/events?page=1&page_size=20&q=` | Lapozható, kereshető eseménylista. |
+| `GET /api/stats` | Összesítések, idővonal és toplisták. |
+| `GET /api/sources/<ip>?page=1&page_size=20` | Egy forrás-IP eseményei. |
 
-A `collector` és az `api` ugyanazt a backend image-et használja, de más parancsot
-futtat. Így csak egyszer kell buildelni, miközben a hálózati listener és a webes
-API külön folyamatban marad. Ez megakadályozza, hogy több API worker véletlenül
-ugyanazokra a listener portokra próbáljon kapcsolódni.
+## Események és pontozás
 
-## Collector beállítások
+Az eseményszintű pontozás többek között a célportot, a protokollra utaló adatokat és az ismert keresési mintákat vizsgálja. A viselkedésszintű pontozás az adott forrás-IP előző öt percének aktivitásából dolgozik. A rövid időn belül megcélzott sok különböző port például `port_scanner` címkét eredményezhet.
 
-A figyelt portok vesszővel elválasztva adhatók meg:
+Az API lekérdezéskor egyesíti a két szempontot. A dashboard a pontszám mellett az azt befolyásoló megfigyeléseket is megjeleníti. A címkék vizsgálatra érdemes mintákat jeleznek, a forrás szándékát önmagukban nem igazolják.
+
+## Üzemeltetés
+
+### TCP-figyelés
+
+A collector által figyelt TCP-portokat a `LISTENER_PORTS` változó adja meg, vesszővel elválasztva.
 
 ```dotenv
 LISTENER_PORTS=9001,9002,1433,3306,8080
 ```
 
-A `MAX_CLIENT_WORKERS` szabja meg, egyszerre hány kapcsolatot dolgozunk fel. A
-`MAX_PENDING_CLIENTS` további várakozó helyeket enged. Ha mindkettő betelik, a
-collector eldobja az új kapcsolatot ahelyett, hogy korlátlan számú Python threadet
-és memóriát használna.
+A `LISTENER_PORTS` a konténeren belüli figyelést szabályozza. A gazdagép felől elérhető portokat a Compose-fájl `ports` szakasza adja meg. Portlista módosításakor mindkét beállítást ellenőrizni kell.
 
-## Jenkins beállítás
+A `MAX_CLIENT_WORKERS` a párhuzamos feldolgozás, a `MAX_PENDING_CLIENTS` a várakozó kapcsolatok felső határát adja meg. Telített feldolgozási kapacitás esetén a collector eldobja az új kapcsolatot.
 
-A pipeline környezetenként két Jenkins credentialt vár:
+### UFW-napló feldolgozása
 
-- `portpulse-dev-ssh-key`, `portpulse-uat-ssh-key`, `portpulse-prod-ssh-key`
-- `portpulse-dev-host`, `portpulse-uat-host`, `portpulse-prod-host`
+A `firewall` konténer a gazdagép `/var/log` könyvtárát csak olvashatóan csatolja. A feldolgozáshoz a gazdagépen aktív UFW-naplózás és olvasható `/var/log/ufw.log` szükséges. A napló megléte és tartalma a Debian gazdagépen az alábbi parancsokkal ellenőrizhető.
 
-Az első SSH private key credential, a második secret textként tárolt hostname vagy
-IP-cím. A szerveren a `/home/debian/portpulse/.env` fájlt egyszer, kézzel kell
-létrehozni. A pipeline ezt szándékosan nem írja felül.
+```bash
+sudo ufw status verbose
+sudo tail -n 30 /var/log/ufw.log
+getent group adm
+```
 
-A `COMPONENT` paraméter hatása:
+A napló olvasásához használt csoportazonosító a `.env` fájlban állítható.
 
-- `frontend`: csak a frontend image készül, csak a `frontend` service indul újra;
-- `backend`: egy backend image készül, a `collector`, `api` és `firewall` indul újra;
-- `both`: mindkét image elkészül és mind a négy service frissül.
+```dotenv
+UFW_LOG_GID=4
+```
 
-A pipeline nem futtat globális `docker system prune` parancsot. Csak a
-`project=portpulse` címkével ellátott, már nem használt image-eket takarítja, a
-tömörített átviteli fájlokat pedig siker és hiba esetén is eltávolítja.
+A `4` a szokásos Debian/Ubuntu `adm` csoportazonosító. Eltérés esetén a célgép értékét kell megadni. Az ingester az olvasási pozíciót PostgreSQL-ben tárolja, és újraindítás után onnan folytatja a feldolgozást. Első induláskor alapértelmezés szerint a napló utolsó legfeljebb 1 MiB-ját olvassa be. Ez a határ az `UFW_INITIAL_TAIL_BYTES` változóval módosítható.
 
-## Gyors Python-teszt
+### Állapotellenőrzés
+
+A projekt könyvtárából lekérdezhető a konténerek állapota és az egyes komponensek naplója.
+
+```bash
+docker compose -p portpulse ps
+docker compose -p portpulse logs --tail 100 api
+docker compose -p portpulse logs --tail 100 collector
+docker compose -p portpulse logs --tail 100 firewall
+```
+
+Ha a dashboard betöltődik, de az adatok nem jelennek meg, az API naplója segít az adatbázis-kapcsolat ellenőrzésében. A `POSTGRES_HOST` értékének a konténerekből elérhető PostgreSQL-kiszolgálóra kell mutatnia. Ha csak az UFW-események hiányoznak, a `firewall` naplójában ellenőrizhető a forrásfájl elérése.
+
+## Telepítés Jenkinsből
+
+A pipeline a Git-tároló gyökerében lévő `jenkinsfile` fájlból fut. A Jenkins futtatókörnyezetében Docker, `gzip` és OpenSSH kliens szükséges. A célgépen Docker és Docker Compose fut, a telepítéshez használt `debian` felhasználónak pedig hozzáféréssel kell rendelkeznie ezekhez.
+
+### Hitelesítő adatok és célgép
+
+| Jenkins-azonosító | Típus | Szerep |
+| --- | --- | --- |
+| `vps-ssh-key` | SSH Username with private key | A telepítéshez használt SSH-kulcs. |
+| `portpulse-dev-host` | Secret text | A fejlesztői célgép neve vagy IP-címe. |
+| `portpulse-uat-host` | Secret text | A tesztelési célgép neve vagy IP-címe. |
+| `portpulse-prod-host` | Secret text | Az éles célgép neve vagy IP-címe. |
+
+Az alkalmazás környezeti változóit a célgépen a `/home/debian/portpulse/.env` fájl tartalmazza. Ezt az első telepítés előtt kell létrehozni. A pipeline az image-eket és a Compose-fájlt továbbítja, a `.env` fájlt a célgépen kezeli az üzemeltető.
+
+### Futtatási paraméterek
+
+A Jenkins felületén a **Build with Parameters** menüpontból indítható a pipeline. Az `ENVIRONMENT` paraméter a célgépet és az image-ek címkéjét határozza meg. A választható környezetek `dev`, `uat` és `prod`.
+
+| `COMPONENT` | Mely szolgáltatások jönnek létre újra |
+| --- | --- |
+| `frontend` | `frontend` |
+| `backend` | `collector`, `api`, `firewall` |
+| `both` | `collector`, `api`, `firewall`, `frontend` |
+
+A Jenkins elkészíti a kiválasztott Docker-image-eket, tömörített archívumként átmásolja őket SSH-n keresztül, majd a célgépen betölti az image-eket és a `portpulse` Compose-projektben újra létrehozza a kijelölt szolgáltatásokat. Az image-takarítás a `project=portpulse` címkére szűr. A Jenkins munkakönyvtárában létrejött ideiglenes állományokat a pipeline a futás végén eltávolítja.
+
+## Fejlesztői tesztek
+
+A backend egységtesztjei telepített Python-függőségekkel futtathatók.
 
 ```bash
 cd collector
+python -m pip install -r requirements.txt
 python -m unittest discover -p 'test_*.py'
 ```
